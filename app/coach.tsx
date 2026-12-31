@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { localDateKey, summarizePersonalRecords, summarizeWeek, type CheckIn } from "@/lib/coach";
 
 const key = "onul-coach-checkins-v1";
@@ -8,9 +8,39 @@ const format = new Intl.DateTimeFormat("ko-KR", { month: "long", day: "numeric" 
 const fullDate = new Intl.DateTimeFormat("ko-KR", { dateStyle: "medium" });
 const injectionDateFormat = new Intl.DateTimeFormat("ko-KR", { dateStyle: "long", timeZone: "UTC" });
 
+const listeners = new Set<() => void>();
+function subscribe(listener: () => void) {
+  listeners.add(listener);
+  window.addEventListener("storage", listener);
+  return () => {
+    listeners.delete(listener);
+    window.removeEventListener("storage", listener);
+  };
+}
+
+// null means the browser refused access to storage.
+function readSaved() {
+  try {
+    return localStorage.getItem(key) ?? "[]";
+  } catch {
+    return null;
+  }
+}
+
+function parseSaved(raw: string | null): { entries: CheckIn[]; loadError: string } {
+  try {
+    if (raw === null) throw new Error("storage unavailable");
+    const saved = JSON.parse(raw);
+    return { entries: Array.isArray(saved) ? saved : [], loadError: "" };
+  } catch {
+    return { entries: [], loadError: "이 브라우저에서 기존 기록을 불러오지 못했어요." };
+  }
+}
+
 export default function Coach() {
   const [tab, setTab] = useState("coach");
-  const [entries, setEntries] = useState<CheckIn[]>([]);
+  const saved = useSyncExternalStore(subscribe, readSaved, () => "[]");
+  const { entries, loadError } = useMemo(() => parseSaved(saved), [saved]);
   const [note, setNote] = useState("");
   const [status, setStatus] = useState("");
   const [showExample, setShowExample] = useState(false);
@@ -21,19 +51,10 @@ export default function Coach() {
     if (showExample && tab === "coach") exampleHeading.current?.focus();
   }, [showExample, tab]);
 
-  useEffect(() => {
-    try {
-      const saved = JSON.parse(localStorage.getItem(key) ?? "[]");
-      if (Array.isArray(saved)) setEntries(saved);
-    } catch {
-      setStatus("이 브라우저에서 기존 기록을 불러오지 못했어요.");
-    }
-  }, []);
-
   function persist(next: CheckIn[], message: string) {
     try {
       localStorage.setItem(key, JSON.stringify(next));
-      setEntries(next);
+      listeners.forEach((listener) => listener());
       setStatus(message);
       return true;
     } catch {
@@ -182,6 +203,7 @@ export default function Coach() {
                   persist(entries.filter((item) => item.id !== entry.id), "기록을 삭제했어요."); }}>삭제</button></div>
             {(entry.weight !== null || entry.medication) && <p>{[entry.weight !== null && `${entry.weight} kg`, entry.medication].filter(Boolean).join(" · ")}</p>}
             {entry.note && <p className="coach-note">{entry.note}</p>}
+            {entry.discomfort?.trim() && <p className="coach-note"><strong>불편했던 점:</strong> {entry.discomfort}</p>}
           </li>)}</ul>}
       </section>}
       {tab === "guide" && <section className="coach-card coach-guide">
@@ -193,7 +215,7 @@ export default function Coach() {
         <h2>체험 결과</h2>
         <p>현재 Claude에 연결되어 있지 않아요. 코치 카드는 진단, 처방, 투약 일정이나 용량 조정을 제공하지 않아요.</p>
       </section>}
-      <p className="coach-status" role="status">{status}</p>
+      <p className="coach-status" role="status">{status || loadError}</p>
       <footer>오늘코치 <span>·</span> 건강 기록 보조 도구</footer>
     </main>
   );
